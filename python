@@ -1,0 +1,360 @@
+import array
+import math
+import random
+import pygame
+
+# Inicialização do Pygame e do mixer de áudio
+pygame.mixer.pre_init(44100, -16, 1, 512)
+pygame.init()
+
+# Configurações da Tela
+LARGURA, ALTURA = 600, 720
+TELA = pygame.display.set_mode((LARGURA, ALTURA))
+pygame.display.set_caption("Desafio Retrô - Naves")
+RELOGIO = pygame.time.Clock()
+
+# Paleta de Cores Retrô
+PRETO = (12, 12, 22)
+BRANCO = (245, 245, 245)
+AMARELO = (255, 215, 0)
+VERMELHO = (230, 60, 60)
+CIANO = (50, 220, 255)
+ROXO = (180, 60, 230)
+VERDE = (60, 230, 110)
+CINZA = (90, 90, 110)
+
+# Fontes
+fonte_hud = pygame.font.SysFont("monospace", 20, bold=True)
+fonte_titulo = pygame.font.SysFont("monospace", 42, bold=True)
+fonte_sub = pygame.font.SysFont("monospace", 22, bold=True)
+
+
+# --- GERADOR DE SONS RETRÔ (8-BIT) ---
+def criar_som_retro(freq_inicial, freq_final, duracao, volume=0.2):
+    sample_rate = 44100
+    n_samples = int(sample_rate * duracao)
+    buf = array.array("h")
+    for i in range(n_samples):
+        t = i / sample_rate
+        progresso = i / n_samples
+        freq = freq_inicial + (freq_final - freq_inicial) * progresso
+        # Onda quadrada clássica de videogame antigo
+        valor = 1 if math.sin(2 * math.pi * freq * t) >= 0 else -1
+        amostra = int(valor * 32767 * volume * (1 - progresso))
+        buf.append(amostra)
+    return pygame.mixer.Sound(buffer=buf)
+
+
+som_tiro = criar_som_retro(880, 220, 0.12, 0.15)
+som_explosao = criar_som_retro(160, 40, 0.25, 0.25)
+som_dano = criar_som_retro(200, 70, 0.35, 0.3)
+som_fase = criar_som_retro(440, 880, 0.4, 0.2)
+
+
+# --- GERADOR DE SPRITES PIXEL ART ---
+def criar_sprite_pixel(matriz, paleta, escala=4):
+    altura = len(matriz)
+    largura = len(matriz[0])
+    superficie = pygame.Surface((largura * escala, altura * escala), pygame.SRCALPHA)
+    for y, linha in enumerate(matriz):
+        for x, char in enumerate(linha):
+            if char in paleta:
+                pygame.draw.rect(
+                    superficie,
+                    paleta[char],
+                    (x * escala, y * escala, escala, escala),
+                )
+    return superficie
+
+
+# Desenhos em matriz para estética Pixel Art
+MATRIZ_NAVE = [
+    "....C....",
+    "...CCC...",
+    "...CWC...",
+    "..CCCCC..",
+    ".CCWCWCC.",
+    "CCCCCCCCC",
+    "C.CC.CC.C",
+    "V.......V",
+]
+
+MATRIZ_INIMIGO = [
+    "..R...R..",
+    "...R.R...",
+    "..RRRRR..",
+    ".RRWRWRR.",
+    "RRRRRRRRR",
+    "R.RRRRR.R",
+    "R.R...R.R",
+    "...R.R...",
+]
+
+MATRIZ_CHEFAO = [
+    "....PPPPPPPP....",
+    "..PPPPPPPPPPPP..",
+    ".PPPPPPPPPPPPPP.",
+    "PPWWPPPPPPPPWWPP",
+    "PPWWPPPPPPPPWWPP",
+    "PPPPPPPPPPPPPPPP",
+    ".PPPPYYYYYYPPPP.",
+    "..PP..PPPP..PP..",
+    ".PP...PPPP...PP.",
+    "PP............PP",
+]
+
+sprite_nave = criar_sprite_pixel(
+    MATRIZ_NAVE, {"C": CIANO, "W": BRANCO, "V": AMARELO}, escala=5
+)
+sprite_inimigo_1 = criar_sprite_pixel(
+    MATRIZ_INIMIGO, {"R": VERMELHO, "W": AMARELO}, escala=4
+)
+sprite_inimigo_2 = criar_sprite_pixel(
+    MATRIZ_INIMIGO, {"R": VERDE, "W": BRANCO}, escala=4
+)
+sprite_chefao = criar_sprite_pixel(
+    MATRIZ_CHEFAO, {"P": ROXO, "W": AMARELO, "Y": VERMELHO}, escala=8
+)
+
+
+def desenhar_texto_centralizado(texto, fonte, cor, y):
+    render = fonte.render(texto, True, cor)
+    rect = render.get_rect(center=(LARGURA // 2, y))
+    TELA.blit(render, rect)
+
+
+def jogar():
+    # Estado do Jogador
+    nave_rect = sprite_nave.get_rect(center=(LARGURA // 2, ALTURA - 65))
+    vel_nave = 6
+    vidas = 3
+    pontos = 0
+    fase = 1
+
+    # Estrelas do fundo
+    estrelas = [
+        [random.randint(0, LARGURA), random.randint(0, ALTURA), random.randint(1, 3)]
+        for _ in range(55)
+    ]
+
+    # Projéteis e Inimigos
+    tiros_jogador = []
+    tiros_inimigos = []
+    inimigos = []
+    timer_inimigo = 0
+
+    # Chefão
+    chefao_ativo = False
+    chefao_rect = sprite_chefao.get_rect(center=(LARGURA // 2, 110))
+    chefao_vida_max = 35
+    chefao_vida = chefao_vida_max
+    chefao_dir = 3
+    timer_tiro_chefao = 0
+
+    estado = "INICIO"  # INICIO, JOGANDO, VITORIA, GAME_OVER
+
+    rodando = True
+    while rodando:
+        RELOGIO.tick(60)
+
+        # Cor de fundo muda conforme a fase
+        if fase == 1:
+            TELA.fill((12, 12, 24))
+        elif fase == 2:
+            TELA.fill((24, 12, 32))
+        else:
+            TELA.fill((30, 10, 15))
+
+        # Fundo estrelado animado
+        for estrela in estrelas:
+            estrela[1] += estrela[2]
+            if estrela[1] > ALTURA:
+                estrela[1] = 0
+                estrela[0] = random.randint(0, LARGURA)
+            pygame.draw.rect(TELA, CINZA, (estrela[0], estrela[1], 2, 2))
+
+        for evento in pygame.event.get():
+            if evento.type == pygame.QUIT:
+                rodando = False
+            if evento.type == pygame.KEYDOWN:
+                if estado == "INICIO" and evento.key == pygame.K_RETURN:
+                    estado = "JOGANDO"
+                elif estado in ("GAME_OVER", "VITORIA") and evento.key == pygame.K_r:
+                    return jogar()
+                elif estado == "JOGANDO" and evento.key == pygame.K_SPACE:
+                    if len(tiros_jogador) < 6:
+                        tiro = pygame.Rect(nave_rect.centerx - 3, nave_rect.top, 6, 16)
+                        tiros_jogador.append(tiro)
+                        som_tiro.play()
+
+        # --- TELAS DE MENU / FIM ---
+        if estado == "INICIO":
+            desenhar_texto_centralizado("DESAFIO RETRÔ", fonte_titulo, AMARELO, 220)
+            desenhar_texto_centralizado("BATALHA ESPACIAL", fonte_sub, CIANO, 275)
+            desenhar_texto_centralizado(
+                "Setas: Mover | Espaço: Atirar", fonte_hud, BRANCO, 370
+            )
+            desenhar_texto_centralizado(
+                "Pressione ENTER para começar", fonte_sub, VERDE, 450
+            )
+            pygame.display.flip()
+            continue
+
+        if estado == "GAME_OVER":
+            desenhar_texto_centralizado("GAME OVER", fonte_titulo, VERMELHO, 260)
+            desenhar_texto_centralizado(
+                f"Pontuação Final: {pontos}", fonte_sub, BRANCO, 330
+            )
+            desenhar_texto_centralizado(
+                "Pressione R para jogar novamente", fonte_hud, AMARELO, 410
+            )
+            pygame.display.flip()
+            continue
+
+        if estado == "VITORIA":
+            desenhar_texto_centralizado("VOCÊ VENCEU!", fonte_titulo, VERDE, 250)
+            desenhar_texto_centralizado(
+                "O Chefão foi derrotado!", fonte_sub, CIANO, 310
+            )
+            desenhar_texto_centralizado(
+                f"Pontuação Final: {pontos}", fonte_sub, AMARELO, 360
+            )
+            desenhar_texto_centralizado(
+                "Pressione R para jogar novamente", fonte_hud, BRANCO, 430
+            )
+            pygame.display.flip()
+            continue
+
+        # --- LÓGICA DO JOGO ---
+        # Progressão de Fases
+        if fase == 1 and pontos >= 150:
+            fase = 2
+            som_fase.play()
+        elif fase == 2 and pontos >= 350 and not chefao_ativo:
+            fase = 3
+            chefao_ativo = True
+            inimigos.clear()
+            som_fase.play()
+
+        # Movimento do Jogador
+        teclas = pygame.key.get_pressed()
+        if teclas[pygame.K_LEFT] and nave_rect.left > 10:
+            nave_rect.x -= vel_nave
+        if teclas[pygame.K_RIGHT] and nave_rect.right < LARGURA - 10:
+            nave_rect.x += vel_nave
+
+        # Tiros do Jogador
+        for tiro in tiros_jogador[:]:
+            tiro.y -= 10
+            if tiro.bottom < 0:
+                tiros_jogador.remove(tiro)
+
+        # Spawn de Inimigos (Fases 1 e 2)
+        if not chefao_ativo:
+            timer_inimigo += 1
+            intervalo = 45 if fase == 1 else 30
+            if timer_inimigo >= intervalo:
+                x_pos = random.randint(20, LARGURA - 60)
+                vel_y = 3 if fase == 1 else 5
+                sprite_atual = sprite_inimigo_1 if fase == 1 else sprite_inimigo_2
+                rect_ini = sprite_atual.get_rect(topleft=(x_pos, -40))
+                inimigos.append({"rect": rect_ini, "vel": vel_y, "sprite": sprite_atual})
+                timer_inimigo = 0
+
+        # Atualizar Inimigos Comuns
+        for ini in inimigos[:]:
+            ini["rect"].y += ini["vel"]
+
+            # Colisão tiro x inimigo
+            for tiro in tiros_jogador[:]:
+                if ini["rect"].colliderect(tiro):
+                    inimigos.remove(ini)
+                    tiros_jogador.remove(tiro)
+                    pontos += 10
+                    som_explosao.play()
+                    break
+
+            # Colisão inimigo x jogador ou passou da tela
+            if ini in inimigos:
+                if ini["rect"].colliderect(nave_rect) or ini["rect"].top > ALTURA:
+                    inimigos.remove(ini)
+                    vidas -= 1
+                    som_dano.play()
+
+        # Lógica do Chefão (Fase 3)
+        if chefao_ativo:
+            chefao_rect.x += chefao_dir
+            if chefao_rect.right >= LARGURA - 15 or chefao_rect.left <= 15:
+                chefao_dir *= -1
+
+            timer_tiro_chefao += 1
+            if timer_tiro_chefao >= 45:
+                tiros_inimigos.append(
+                    pygame.Rect(chefao_rect.centerx - 25, chefao_rect.bottom, 8, 18)
+                )
+                tiros_inimigos.append(
+                    pygame.Rect(chefao_rect.centerx + 25, chefao_rect.bottom, 8, 18)
+                )
+                timer_tiro_chefao = 0
+
+            for tiro in tiros_jogador[:]:
+                if chefao_rect.colliderect(tiro):
+                    tiros_jogador.remove(tiro)
+                    chefao_vida -= 1
+                    pontos += 15
+                    som_explosao.play()
+                    if chefao_vida <= 0:
+                        pontos += 500
+                        som_fase.play()
+                        estado = "VITORIA"
+
+        # Tiros do Chefão
+        for tiro_ini in tiros_inimigos[:]:
+            tiro_ini.y += 6
+            if tiro_ini.colliderect(nave_rect):
+                tiros_inimigos.remove(tiro_ini)
+                vidas -= 1
+                som_dano.play()
+            elif tiro_ini.top > ALTURA:
+                tiros_inimigos.remove(tiro_ini)
+
+        if vidas <= 0:
+            estado = "GAME_OVER"
+
+        # --- DESENHO DOS ELEMENTOS ---
+        TELA.blit(sprite_nave, nave_rect)
+
+        for tiro in tiros_jogador:
+            pygame.draw.rect(TELA, AMARELO, tiro)
+
+        for tiro_ini in tiros_inimigos:
+            pygame.draw.rect(TELA, VERMELHO, tiro_ini)
+
+        for ini in inimigos:
+            TELA.blit(ini["sprite"], ini["rect"])
+
+        if chefao_ativo:
+            TELA.blit(sprite_chefao, chefao_rect)
+            # Barra de vida do chefão
+            largura_barra = 300
+            vida_atual_px = int((chefao_vida / chefao_vida_max) * largura_barra)
+            pygame.draw.rect(
+                TELA, CINZA, (LARGURA // 2 - largura_barra // 2, 48, largura_barra, 14)
+            )
+            pygame.draw.rect(
+                TELA, VERMELHO, (LARGURA // 2 - largura_barra // 2, 48, vida_atual_px, 14)
+            )
+
+        # HUD Superior
+        hud_texto = fonte_hud.render(
+            f"PONTOS: {pontos}   FASE: {fase}   VIDAS: {vidas}", True, BRANCO
+        )
+        TELA.blit(hud_texto, (18, 15))
+
+        pygame.display.flip()
+
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    jogar()
